@@ -1,0 +1,103 @@
+diff --git a/src/jvmMain/kotlin/io/openflux/desktop/AppFactory.kt b/src/jvmMain/kotlin/io/openflux/desktop/AppFactory.kt
+index c5496cc..9c5b0ab 100644
+--- a/src/jvmMain/kotlin/io/openflux/desktop/AppFactory.kt
++++ b/src/jvmMain/kotlin/io/openflux/desktop/AppFactory.kt
+@@ -40,7 +40,10 @@ fun createAppContainer(appVersion: String): AppContainer {
+     val platform = JvmPlatformServices(appVersion, binary) { binary.version() }
+     val scripts = DesktopScriptRepository(platform)
+     val container = AppContainer(
+-        profiles = FileProfileRepository(AppDirs.config),
++        profiles = FileProfileRepository(
++            AppDirs.config,
++            AppContainer::class.java.getResourceAsStream("/personal-profiles.json")?.bufferedReader()?.use { it.readText() },
++        ),
+         settings = settings,
+         // Connecting a profile made by the "без сервера" wizard first asks its node on the hosting to run.
+         connection = NodeKeepingConnection(
+diff --git a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/Storage.kt b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/Storage.kt
+index 9dfaec1..7d3f808 100644
+--- a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/Storage.kt
++++ b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/Storage.kt
+@@ -48,9 +48,25 @@ internal fun restrictToOwner(file: File) {
+     file.setWritable(true, true)
+ }
+ 
+-class FileProfileRepository(dir: File) : ProfileRepository {
++class FileProfileRepository(dir: File, bundledProfilesJson: String? = null) : ProfileRepository {
+     private val store = JsonFile(File(dir, "profiles.json"), ListSerializer(Profile.serializer()))
+-    private val state = MutableStateFlow(store.read().orEmpty())
++    private val state = MutableStateFlow(loadProfiles(dir, bundledProfilesJson))
++
++    private fun loadProfiles(dir: File, bundledJson: String?): List<Profile> {
++        val current = store.read().orEmpty()
++        val marker = File(dir, ".bundled-profiles-imported")
++        if (bundledJson == null || marker.isFile) return current
++        val bundled = runCatching {
++            StoreJson.decodeFromString(ListSerializer(Profile.serializer()), bundledJson)
++        }.getOrElse { throw IllegalStateException("Некорректные встроенные профили") }
++        require(bundled.all { it.id.isNotBlank() && it.problems().isEmpty() } &&
++            bundled.map { it.id }.distinct().size == bundled.size) { "Некорректные встроенные профили" }
++        val next = current + bundled.filter { seed -> current.none { it.id == seed.id } }
++        store.write(next)
++        marker.writeText("1")
++        restrictToOwner(marker)
++        return next
++    }
+     override val profiles: StateFlow<List<Profile>> = state.asStateFlow()
+ 
+     @Synchronized
+diff --git a/src/jvmTest/kotlin/io/openflux/desktop/BundledProfilesTest.kt b/src/jvmTest/kotlin/io/openflux/desktop/BundledProfilesTest.kt
+new file mode 100644
+index 0000000..8dcf14b
+--- /dev/null
++++ b/src/jvmTest/kotlin/io/openflux/desktop/BundledProfilesTest.kt
+@@ -0,0 +1,49 @@
++package io.openflux.desktop
++
++import io.openflux.desktop.data.FileProfileRepository
++import io.openflux.desktop.model.Profile
++import kotlin.io.path.createTempDirectory
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFailsWith
++import kotlin.test.assertTrue
++
++class BundledProfilesTest {
++    private val payload = """[{"id":"bundle-test","name":"Local test","transport":"direct","value":"127.0.0.1:18445","secret":"test-only-secret-1234","session":true}]"""
++
++    @Test fun importsOnceAndKeepsEditsAndDeletions() {
++        val dir = createTempDirectory("bundled-profiles").toFile()
++        try {
++            val repo = FileProfileRepository(dir, payload)
++            assertEquals(1, repo.profiles.value.size)
++            assertTrue(repo.profiles.value.single().problems().isEmpty())
++            repo.upsert(repo.profiles.value.single().copy(name = "Edited"))
++            val reopened = FileProfileRepository(dir, payload)
++            assertEquals("Edited", reopened.profiles.value.single().name)
++            reopened.delete("bundle-test")
++            assertTrue(FileProfileRepository(dir, payload).profiles.value.isEmpty())
++        } finally { dir.deleteRecursively() }
++    }
++
++    @Test fun publicBuildHasNoSeedAndExistingProfilesSurvive() {
++        val dir = createTempDirectory("public-profiles").toFile()
++        try {
++            val repo = FileProfileRepository(dir)
++            assertTrue(repo.profiles.value.isEmpty())
++            val existing = Profile("bundle-test", "Existing")
++            repo.upsert(existing)
++            assertEquals(existing, FileProfileRepository(dir, payload).profiles.value.single())
++        } finally { dir.deleteRecursively() }
++    }
++
++    @Test fun malformedSeedDoesNotExposeItsContents() {
++        val dir = createTempDirectory("invalid-profiles").toFile()
++        try {
++            val error = assertFailsWith<IllegalStateException> {
++                FileProfileRepository(dir, "malformed-private-payload")
++            }
++            assertEquals("Некорректные встроенные профили", error.message)
++            assertEquals(null, error.cause)
++        } finally { dir.deleteRecursively() }
++    }
++}

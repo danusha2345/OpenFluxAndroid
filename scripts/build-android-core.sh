@@ -12,6 +12,10 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+"$root/scripts/sync-shared.sh"
+if [ -z "${1:-}" ] && [ "$(git -C "$root/OpenFlux" rev-parse HEAD 2>/dev/null || true)" != "$(tr -d '\r\n' < "$root/core-revision.txt")" ]; then
+  "$root/scripts/sync-core.sh"
+fi
 core=$(cd "${1:-$root/OpenFlux}" && pwd)
 [ -d "$core/mobile" ] || {
   echo "$core has no mobile/ package. Run 'git submodule update --init' or pass the path to an OpenFlux checkout." >&2
@@ -55,6 +59,7 @@ trap '[ -s "$out/openflux.aar" ] || rm -f "$out/openflux.aar"' EXIT
 rm -f "$out/openflux-sources.jar"
 
 branch=$(git -C "$core" rev-parse --abbrev-ref HEAD)
-rev=$(git -C "$core" describe --tags --match 'v*' --always --dirty)
+rev=$(git -C "$core" rev-parse --short=12 HEAD)
+if [ -n "$(git -C "$core" status --porcelain --untracked-files=no)" ]; then rev="$rev-dirty"; fi
 printf '%s@%s\n' "$branch" "$rev" > "$out/openflux-core.version"
 echo "core $(cat "$out/openflux-core.version") -> $out/openflux.aar"

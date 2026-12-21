@@ -1,3 +1,8 @@
+# Кандидат 3.7.4 — 21.12.2026
+
+Обновлены ядро и восстановление подключений; исправлены вылеты общих
+HTTP-функций ниже Android API 33. Подпись через YubiKey — отдельный этап.
+
 # Changelog
 
 All notable changes to OpenFluxAndroid. Format loosely follows
