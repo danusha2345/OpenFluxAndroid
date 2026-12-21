@@ -65,7 +65,10 @@ class OpenFluxApplication : Application() {
             BuildConfig.CLIENT_ID, "io.openflux.client:/oauth2redirect", open = ::openSignInPage,
         )
         container = AppContainer(
-            profiles = FileProfileRepository(filesDir),
+            profiles = FileProfileRepository(
+                filesDir,
+                runCatching { assets.open("personal-profiles.json").bufferedReader().use { it.readText() } }.getOrNull(),
+            ),
             settings = settings,
             scripts = scripts,
             // Connecting a profile made by the "без сервера" wizard first asks its node on the hosting to run.

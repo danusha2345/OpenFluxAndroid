@@ -21,6 +21,26 @@ val clientId = ((findProperty("openflux.clientId") as String?) ?: System.getenv(
 /** The core the gomobile library was built from, written by scripts/build-android-core.sh. */
 val coreVersion = file("libs/openflux-core.version").takeIf { it.isFile }?.readText()?.trim() ?: "встроенное"
 
+// Optional local payload. Public builds clear this directory and contain no profiles.
+val personalProfilesFile = providers.gradleProperty("personalProfilesFile").orNull
+val personalProfilesDir = layout.buildDirectory.dir("generated/personalProfiles")
+val preparePersonalProfiles by tasks.registering {
+    inputs.property("source", personalProfilesFile.orEmpty())
+    if (personalProfilesFile != null) inputs.file(file(personalProfilesFile))
+    outputs.dir(personalProfilesDir)
+    doLast {
+        val dir = personalProfilesDir.get().asFile
+        dir.deleteRecursively()
+        if (personalProfilesFile != null) {
+            val source = file(personalProfilesFile)
+            require(source.isFile && source.length() <= 256 * 1024) { "Invalid personal profiles file" }
+            dir.mkdirs()
+            source.copyTo(dir.resolve("personal-profiles.json"))
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(preparePersonalProfiles) }
+
 kotlin {
     jvmToolchain(17)
 }
@@ -44,6 +64,8 @@ android {
     buildFeatures {
         buildConfig = true
     }
+
+    sourceSets.getByName("main").assets.srcDir(personalProfilesDir)
 
     splits {
         abi {
