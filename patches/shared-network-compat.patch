@@ -1,0 +1,121 @@
+diff --git a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpBotApi.kt b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpBotApi.kt
+index f5a6d49..3e09091 100644
+--- a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpBotApi.kt
++++ b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpBotApi.kt
+@@ -316,7 +316,9 @@ class HttpBotApi(private val base: String = OpenFluxBot.API, private val appId:
+                 }
+                 val code = conn.responseCode
+                 val stream = if (code >= 400) conn.errorStream else conn.inputStream
+-                val text = stream?.use { it.readNBytes(MAX_BYTES).toString(Charsets.UTF_8) }.orEmpty()
++                val text = stream?.use { it.readNBytesCompat(MAX_BYTES + 1).also { bytes ->
++                    if (bytes.size > MAX_BYTES) throw BotException("bad_response", BAD_RESPONSE)
++                }.toString(Charsets.UTF_8) }.orEmpty()
+                 if (code >= 300) refuse(code, rawWords(text))?.let { throw it }
+                 when {
+                     code == 401 -> throw BotException("unauthorized", "Войдите заново")
+diff --git a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpSubscriptionApi.kt b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpSubscriptionApi.kt
+index fa3498e..73cdabb 100644
+--- a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpSubscriptionApi.kt
++++ b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/HttpSubscriptionApi.kt
+@@ -146,7 +146,7 @@ class HttpSubscriptionApi : SubscriptionApi {
+                 }
+                 val code = conn.responseCode
+                 val stream = if (code >= 400) conn.errorStream else conn.inputStream
+-                val text = stream?.use { it.readNBytes(MAX_BYTES + 1).also { b -> if (b.size > MAX_BYTES) throw SubscriptionException(SubscriptionException.BAD_RESPONSE, "Ответ сервиса слишком большой") }.toString(Charsets.UTF_8) }.orEmpty()
++                val text = stream?.use { it.readNBytesCompat(MAX_BYTES + 1).also { b -> if (b.size > MAX_BYTES) throw SubscriptionException(SubscriptionException.BAD_RESPONSE, "Ответ сервиса слишком большой") }.toString(Charsets.UTF_8) }.orEmpty()
+                 if (code in 300..399) throw SubscriptionException(SubscriptionException.BAD_RESPONSE, "Сервис перенаправляет запрос: проверьте адрес")
+                 if (code >= 400) throw failure(code, text)
+                 try {
+diff --git a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/UpdateDownloads.kt b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/UpdateDownloads.kt
+index c12e7da..526b381 100644
+--- a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/UpdateDownloads.kt
++++ b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/UpdateDownloads.kt
+@@ -53,7 +53,9 @@ object UpdateDownloads {
+     suspend fun text(url: String): String = withContext(Dispatchers.IO) {
+         val c = open(url, 20_000)
+         try {
+-            c.inputStream.use { it.readNBytes(MAX_TEXT).toString(Charsets.UTF_8) }
++            c.inputStream.use { it.readNBytesCompat(MAX_TEXT + 1).also { bytes ->
++                if (bytes.size > MAX_TEXT) throw IOException("Ответ GitHub слишком большой")
++            }.toString(Charsets.UTF_8) }
+         } finally {
+             c.disconnect()
+         }
+diff --git a/src/jvmSharedMain/kotlin/io/openflux/desktop/data/InputStreams.kt b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/InputStreams.kt
+new file mode 100644
+index 0000000..2f3496a
+--- /dev/null
++++ b/src/jvmSharedMain/kotlin/io/openflux/desktop/data/InputStreams.kt
+@@ -0,0 +1,23 @@
++package io.openflux.desktop.data
++
++import java.io.ByteArrayOutputStream
++import java.io.InputStream
++
++/** Bounded InputStream.readNBytes equivalent for Android API 26-32. */
++internal fun InputStream.readNBytesCompat(limit: Int): ByteArray {
++    require(limit >= 0)
++    val out = ByteArrayOutputStream(minOf(limit, 8192))
++    val buffer = ByteArray(minOf(limit, 8192))
++    while (out.size() < limit) {
++        val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
++        if (n < 0) break
++        if (n == 0) {
++            val next = read()
++            if (next < 0) break
++            out.write(next)
++        } else {
++            out.write(buffer, 0, n)
++        }
++    }
++    return out.toByteArray()
++}
+diff --git a/src/jvmTest/kotlin/io/openflux/desktop/data/InputStreamsTest.kt b/src/jvmTest/kotlin/io/openflux/desktop/data/InputStreamsTest.kt
+new file mode 100644
+index 0000000..7c0c0ea
+--- /dev/null
++++ b/src/jvmTest/kotlin/io/openflux/desktop/data/InputStreamsTest.kt
+@@ -0,0 +1,43 @@
++package io.openflux.desktop.data
++
++import java.io.ByteArrayInputStream
++import java.io.IOException
++import java.io.InputStream
++import kotlin.test.Test
++import kotlin.test.assertContentEquals
++import kotlin.test.assertEquals
++import kotlin.test.assertFailsWith
++
++class InputStreamsTest {
++    @Test fun boundedReadDoesNotConsumeTheNextByte() {
++        val input = ByteArrayInputStream(byteArrayOf(1, 2, 3, 4))
++        assertContentEquals(byteArrayOf(1, 2, 3), input.readNBytesCompat(3))
++        assertEquals(4, input.read())
++        assertContentEquals(byteArrayOf(), input.readNBytesCompat(3))
++    }
++
++    @Test fun fillsAcrossShortAndZeroLengthReads() {
++        val input = object : InputStream() {
++            var next = 0
++            var empty = true
++            override fun read(): Int = if (next < 20_000) next++.and(255) else -1
++            override fun read(b: ByteArray, off: Int, len: Int): Int {
++                if (empty) { empty = false; return 0 }
++                val value = read()
++                if (value < 0) return -1
++                b[off] = value.toByte()
++                return 1
++            }
++        }
++        assertContentEquals(ByteArray(20_000) { it.toByte() }, input.readNBytesCompat(20_001))
++    }
++
++    @Test fun zeroLimitDoesNotReadAndFailuresAreNotHidden() {
++        val input = object : InputStream() {
++            override fun read(): Int = throw IOException("unavailable")
++        }
++        assertContentEquals(byteArrayOf(), input.readNBytesCompat(0))
++        assertFailsWith<IllegalArgumentException> { input.readNBytesCompat(-1) }
++        assertFailsWith<IOException> { input.readNBytesCompat(1) }
++    }
++}

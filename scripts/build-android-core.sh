@@ -12,6 +12,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+"$root/scripts/sync-shared.sh"
 core=$(cd "${1:-$root/OpenFlux}" && pwd)
 [ -d "$core/mobile" ] || {
   echo "$core has no mobile/ package. Run 'git submodule update --init' or pass the path to an OpenFlux checkout." >&2
